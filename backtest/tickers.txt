@@ -1,0 +1,51 @@
+# Default backtest sample: 41 large US non-financial companies across sectors.
+# Banks, insurers and REITs are excluded because the model's revenue/margin
+# framework does not fit them (see technical report, section 7.4).
+# Note: these are companies that exist today, which adds survivorship bias.
+
+# Technology
+AAPL
+MSFT
+NVDA
+INTC
+CSCO
+ORCL
+ADBE
+CRM
+TXN
+QCOM
+AMD
+IBM
+# Communication / media
+GOOGL
+META
+NFLX
+DIS
+# Consumer
+AMZN
+WMT
+COST
+HD
+NKE
+MCD
+SBUX
+KO
+PEP
+PG
+TSLA
+# Health care
+JNJ
+PFE
+MRK
+ABT
+AMGN
+# Industrials
+CAT
+DE
+HON
+UPS
+LMT
+# Energy / materials
+XOM
+CVX
+LIN
