@@ -166,8 +166,12 @@ def annual_reports(profile: dict) -> pd.DataFrame:
     return tenk.sort_values("reportDate").reset_index(drop=True)
 
 
-def filing_text(client: SECClient, url: str, max_chars: int = 300_000) -> str:
-    """Plain text of a filing (same extraction as tools.sec_edgar.fetch_filing_text)."""
+def filing_text(client: SECClient, url: str, max_chars: int = 1_000_000) -> str:
+    """Plain text of a filing (same extraction as tools.sec_edgar.fetch_filing_text).
+
+    The cap matches tools.sec_edgar.get_10k_text, so the backtest reads the
+    same text the app does.
+    """
     html = client.get_text(url)
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style"]):

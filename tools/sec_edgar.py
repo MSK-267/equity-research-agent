@@ -1,5 +1,7 @@
 """Fetch SEC EDGAR filings (10-K, 10-Q) for a given ticker."""
 
+import re
+
 import requests
 # import json
 from bs4 import BeautifulSoup
@@ -70,60 +72,55 @@ def fetch_filing_text(filing_url: str, max_chars: int = 80_000) -> str:
     return text[:max_chars]
 
 
+# A real section heading starts its own line: "Item 7." followed by the title,
+# sometimes on the next line. Cross-references sit mid-sentence ("... see Part
+# II, Item 7 of this Form 10-K", "... Notes to Financial Statements (Part II,
+# Item 8 of this Form 10-K)") and must not be mistaken for section boundaries.
+_MDNA_HEADING = re.compile(
+    r"^[ \t]*item\s*7\s*[.:\-\u2013\u2014]?\s*(?:\n\s*)?(?:management.?s\s+discussion|md\s*&\s*a)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_NEXT_HEADING = re.compile(
+    r"^[ \t]*item\s*(?:7a\s*[.:\-\u2013\u2014]?\s*(?:\n\s*)?quantitative"
+    r"|8\s*[.:\-\u2013\u2014]?\s*(?:\n\s*)?(?:consolidated\s+)?financial\s+statements)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
 def extract_mdna(full_text: str, max_chars: int = 25_000) -> Optional[str]:
     """Extract the MD&A section (Item 7) from a 10-K filing's plain text.
 
-    Searches for Item 7 header, then captures text until the next Item header
-    (Item 7A or Item 8). Skips table-of-contents references (< 500 chars).
-    Returns None if Item 7 can't be located.
+    Finds every line that starts an "Item 7. Management's Discussion..."
+    heading (the table of contents and the real section both qualify), runs
+    each to the next "Item 7A. Quantitative..." or "Item 8. Financial
+    Statements..." heading, and keeps the longest span. The table-of-contents
+    entry is only a line long, so the real section wins.
+
+    Earlier versions matched any "Item 7" and "Item 8" text, so cross-
+    references inside the filing were taken as section boundaries. For Apple,
+    Microsoft and Coca-Cola that returned the table of contents, risk-factor
+    boilerplate or a few hundred characters instead of the MD&A.
+
+    Returns the first max_chars characters, or None if no MD&A heading with
+    at least 500 characters of content is found.
     """
-    import re
-
-    text_lower = full_text.lower()
-
-    # Collect ALL Item 7 start positions (TOC + actual content)
-    item7_patterns = [
-        r"item\s*7[.\s\-–—]*management[\u2019']?s\s+discussion",
-        r"item\s*7[.\s\-–—]*md\s*&\s*a",
-        r"item\s*7\b",
-    ]
-    start_positions = []
-    for pattern in item7_patterns:
-        for match in re.finditer(pattern, text_lower):
-            start_positions.append(match.start())
-    start_positions = sorted(set(start_positions))
-
-    if not start_positions:
+    best = ""
+    for heading in _MDNA_HEADING.finditer(full_text):
+        nxt = _NEXT_HEADING.search(full_text, heading.end())
+        stop = nxt.start() if nxt else len(full_text)
+        section = full_text[heading.start():stop].strip()
+        if len(section) > len(best):
+            best = section
+    if len(best) < 500:
         return None
-
-    # End-boundary patterns
-    end_patterns = [
-        r"item\s*7a[.\s\-–—]",
-        r"item\s*8[.\s\-–—]",
-    ]
-
-    # Try each start position — skip TOC entries (< 500 chars until next Item)
-    for start_idx in start_positions:
-        end_idx = len(full_text)
-        for pattern in end_patterns:
-            match = re.search(pattern, text_lower[start_idx + 100:])
-            if match:
-                candidate = start_idx + 100 + match.start()
-                end_idx = min(end_idx, candidate)
-                break
-
-        mdna = full_text[start_idx:end_idx].strip()
-        if len(mdna) >= 500:
-            return mdna[:max_chars]
-
-    return None
+    return best[:max_chars]
 
 
-def get_10k_text(ticker: str, max_chars: int = 300_000) -> Optional[str]:
+def get_10k_text(ticker: str, max_chars: int = 1_000_000) -> Optional[str]:
     """Convenience: get the most recent 10-K text for a ticker.
 
-    Default max_chars is 300K to ensure Item 7 (MD&A) is captured even in
-    very large filings (e.g. NVDA's 10-K where MD&A starts past 80K chars).
+    Default max_chars is 1M so Item 7 (MD&A) is captured even in very large
+    filings (Coca-Cola's MD&A starts past 250K characters).
     The extract_mdna() function trims to 25K before sending to LLM.
     """
     cik = get_cik(ticker)

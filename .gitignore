@@ -222,3 +222,4 @@ __marimo__/
 
 # Backtest: SEC download cache (large, re-downloadable)
 backtest/data_cache/
+backtest/results/

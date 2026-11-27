@@ -325,17 +325,26 @@ def _fmt(df: pd.DataFrame, cols=None, digits=2) -> str:
     return d.to_markdown(index=False, floatfmt=f".{digits}f") + "\n"
 
 
+def _read_optional(path: str) -> pd.DataFrame:
+    """Read a results CSV; a missing or empty file (e.g. no proposals with --skip-llm) gives an empty frame.
+
+    Checking the file size instead is unreliable: an "empty" CSV is 1 byte on
+    Linux and 2 bytes on Windows (line endings).
+    """
+    try:
+        return pd.read_csv(path)
+    except (FileNotFoundError, pd.errors.EmptyDataError):
+        return pd.DataFrame()
+
+
 def analyze(results_dir: str, B: int = 5000, seed: int = 0) -> str:
     rng = np.random.default_rng(seed)
-    fc_path = os.path.join(results_dir, "forecasts.csv")
-    if not os.path.exists(fc_path) or os.path.getsize(fc_path) <= 1:
+    fc = _read_optional(os.path.join(results_dir, "forecasts.csv"))
+    if fc.empty:
         raise SystemExit(f"No forecasts in {results_dir}. Run python -m backtest.run first, "
                          "and check cases.csv if it produced nothing.")
-    fc = pd.read_csv(fc_path)
-    props_path = os.path.join(results_dir, "proposals.csv")
-    props = pd.read_csv(props_path) if os.path.getsize(props_path) > 1 else pd.DataFrame()
-    cases_path = os.path.join(results_dir, "cases.csv")
-    cases = pd.read_csv(cases_path) if os.path.getsize(cases_path) > 1 else pd.DataFrame()
+    props = _read_optional(os.path.join(results_dir, "proposals.csv"))
+    cases = _read_optional(os.path.join(results_dir, "cases.csv"))
     fig_dir = os.path.join(results_dir, "figures")
     os.makedirs(fig_dir, exist_ok=True)
 

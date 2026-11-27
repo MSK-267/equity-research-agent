@@ -166,5 +166,8 @@ def test_skip_llm_runs_baseline_only(client, tmp_path):
                            generate=None, client=client)
     assert set(fc["variant"]) == {"naive", "ratio_baseline"}
     assert set(cases["status"]) == {"baseline_only"}
+    # Windows writes an empty CSV as "\r\n" (2 bytes); analysis must still work.
+    with open(out / "proposals.csv", "w", newline="") as f:
+        f.write("\r\n")
     report = analyze.analyze(str(out), B=100)
     assert "Forecast accuracy by method" in report
