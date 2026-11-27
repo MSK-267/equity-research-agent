@@ -45,9 +45,12 @@ def _facts(t):
             # a quarterly fact that must be ignored
             rev.append({**base, "start": f"{py}-10-01", "val": r / 4})
     tag = "Revenues" if t != "BBB" else "RevenueFromContractWithCustomerExcludingAssessedTax"
+    # EEE reports cost of revenue instead of gross profit (like Alphabet and Walmart).
+    gp_tag, gp_vals = ("GrossProfit", gp) if t != "EEE" else (
+        "CostOfRevenue", [{**g, "val": r["val"] - g["val"]} for g, r in zip(gp, rev[::2])])
     return {"facts": {"us-gaap": {
         tag: {"units": {"USD": rev}},
-        "GrossProfit": {"units": {"USD": gp}},
+        gp_tag: {"units": {"USD": gp_vals}},
         "OperatingIncomeLoss": {"units": {"USD": op}},
         "NetIncomeLoss": {"units": {"USD": ni}},
     }}}

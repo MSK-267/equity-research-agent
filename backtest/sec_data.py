@@ -120,7 +120,16 @@ class SECClient:
 # Company metadata and filings
 # ----------------------------------------------------------------------
 
+# The SEC ticker list is current, not historical. When a ticker moves to a new
+# legal entity, the old filings stay under the old CIK.
+HISTORICAL_CIK = {
+    "XOM": "0000034088",  # Exxon Mobil Corp; the ticker now maps to ExxonMobil Holdings Corp (CIK 2115436)
+}
+
+
 def ticker_to_cik(client: SECClient, ticker: str) -> Optional[str]:
+    if ticker.upper() in HISTORICAL_CIK:
+        return HISTORICAL_CIK[ticker.upper()]
     data = client.get_json(TICKERS_URL)
     t = ticker.upper().replace(".", "-")
     for entry in data.values():
@@ -162,7 +171,9 @@ def annual_reports(profile: dict) -> pd.DataFrame:
         ARCHIVE_URL.format(cik=cik_int, acc=a.replace("-", ""), doc=d)
         for a, d in zip(tenk["accessionNumber"], tenk["primaryDocument"])
     ]
-    tenk["fiscal_year"] = tenk["reportDate"].dt.year
+    # Label by the year the fiscal year mostly falls in: 52/53-week years can
+    # end in the first days of January (J&J's FY2020 ended January 3, 2021).
+    tenk["fiscal_year"] = (tenk["reportDate"] - pd.Timedelta(days=7)).dt.year
     return tenk.sort_values("reportDate").reset_index(drop=True)
 
 
@@ -219,7 +230,9 @@ def _pick(records: pd.DataFrame, cutoff: Optional[pd.Timestamp], how: str) -> pd
 def _series(facts: dict, tags: list[str], cutoff, how: str, combine: str) -> pd.Series:
     picked = _pick(_tag_records(facts, tags), cutoff, how)
     if picked.empty:
-        return pd.Series(dtype=float)
+        # Typed empty index: an untyped one turns the combined frame's dates
+        # into plain objects (e.g. companies with no GrossProfit tag).
+        return pd.Series(dtype=float, index=pd.DatetimeIndex([], name="end"))
     if combine == "max":
         # Revenue: different tags can describe the same total; the largest
         # is the most complete. Using the same rule every year keeps the
@@ -248,6 +261,7 @@ def annual_statements(facts: dict, cutoff: Optional[pd.Timestamp] = None, how: s
         derived = df["Total Revenue"] - cost.reindex(df.index)
         df["Gross Profit"] = df["Gross Profit"].fillna(derived)
     df = df[df["Total Revenue"].notna() & (df["Total Revenue"] > 0)]
+    df.index = pd.DatetimeIndex(df.index)
     return df.sort_index()
 
 

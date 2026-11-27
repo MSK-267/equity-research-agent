@@ -22,6 +22,7 @@ Then analyze:
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -170,12 +171,20 @@ def cached_analyst(cache_dir, ticker, year, condition, label, sector, mdna, rati
     fixed-prompt files get a _fixed suffix."""
     suffix = "" if prompt_variant == "original" else f"_{prompt_variant}"
     path = os.path.join(cache_dir, f"{ticker}_{year}_{condition}{suffix}.json")
+    fingerprint = hashlib.sha1((mdna or "").encode()).hexdigest()[:16]
     if os.path.exists(path):
         with open(path) as f:
-            return json.load(f), False
+            cached = json.load(f)
+        # Reuse only if the answer was built from the same MD&A text. Answers
+        # saved before fingerprints existed are kept, except a "no MD&A"
+        # result when an MD&A is now found (the extractor improved).
+        if cached.get("mdna_sha1", fingerprint) == fingerprint and not (
+                cached.get("status") == "no_mdna" and len((mdna or "").strip()) >= 500):
+            return cached, False
+        logger.info(f"{ticker} {year} {condition}{suffix}: MD&A changed since cached answer; recomputing")
     result = run_analyst(label, sector, mdna, ratios, generate,
                          prompt_variant=prompt_variant, signals=signals)
-    result.update({"model": model, "label": label, "prompt": prompt_variant,
+    result.update({"model": model, "label": label, "prompt": prompt_variant, "mdna_sha1": fingerprint,
                    "created": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     with open(path, "w") as f:
         json.dump(result, f, indent=2, default=str)

@@ -200,3 +200,54 @@ def test_fixed_prompt_reuses_summary_and_measures_anchoring(client, tmp_path):
     run(["AAA"], [2020], ["masked"], str(out), None, generate=fake_generate(prompts),
         model="fake", client=client, prompts=["original"])
     assert len(prompts) == n
+
+
+def test_company_without_gross_profit_tag_uses_cost_of_revenue(client):
+    # Regression: an empty GrossProfit series used to turn the date index into
+    # plain objects, crashing 76 real cases (Alphabet, Walmart, ...).
+    facts = sec_data.company_facts(client, sec_data.ticker_to_cik(client, "EEE"))
+    df = sec_data.annual_statements(facts)
+    assert isinstance(df.index, pd.DatetimeIndex)
+    assert (df["Gross Profit"] / df["Total Revenue"]).between(0.2, 0.4).all()
+    fc, _, cases = run(["EEE"], [2020, 2021], ["masked"], "/tmp/eee_results", None, client=client)
+    assert set(cases["status"]) == {"baseline_only"}
+
+
+def test_fiscal_year_ending_in_early_january_keeps_its_year():
+    # J&J's FY2020 ended January 3, 2021; it must not collide with FY2021.
+    filings = pd.DataFrame({
+        "form": ["10-K"] * 3,
+        "reportDate": ["2019-12-29", "2021-01-03", "2022-01-02"],
+        "filingDate": ["2020-02-18", "2021-02-22", "2022-02-17"],
+        "accessionNumber": ["a-1", "a-2", "a-3"], "primaryDocument": ["x", "y", "z"],
+    })
+    reports = sec_data.annual_reports({"cik": "0000200406", "filings": filings})
+    assert list(reports["fiscal_year"]) == [2019, 2020, 2021]
+
+
+def test_historical_cik_override(client):
+    assert sec_data.ticker_to_cik(client, "XOM") == "0000034088"
+
+
+def test_cached_answer_is_recomputed_when_mdna_changes(client, tmp_path):
+    out = tmp_path / "results"
+    prompts = []
+    run(["AAA"], [2020], ["masked"], str(out), None, generate=fake_generate(prompts),
+        model="fake", client=client)
+    n = len(prompts)
+    path = out / "llm_cache" / "AAA_2020_masked.json"
+    cached = json.loads(path.read_text())
+    # Simulate an answer saved by the old extractor: "no MD&A", no fingerprint.
+    cached.update({"status": "no_mdna", "signals": {}, "proposals": {}})
+    cached.pop("mdna_sha1")
+    path.write_text(json.dumps(cached))
+    run(["AAA"], [2020], ["masked"], str(out), None, generate=fake_generate(prompts),
+        model="fake", client=client)
+    assert len(prompts) > n                                   # recomputed
+    assert json.loads(path.read_text())["status"] == "ok"
+    # A changed fingerprint also forces a recompute.
+    cached = json.loads(path.read_text()); cached["mdna_sha1"] = "stale"
+    path.write_text(json.dumps(cached)); n = len(prompts)
+    run(["AAA"], [2020], ["masked"], str(out), None, generate=fake_generate(prompts),
+        model="fake", client=client)
+    assert len(prompts) > n

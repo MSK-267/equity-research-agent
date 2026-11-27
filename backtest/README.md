@@ -108,8 +108,18 @@ SEC_EDGAR_USER_AGENT=Your Name your.email@rutgers.edu
 - **Terminal assumptions.** Terminal growth cannot be scored within three years,
   and terminal-margin overrides only affect years 2+ because margins interpolate
   from the current value.
-- **XBRL coverage.** Companies that do not report gross profit are scored on the
-  other metrics only. Fiscal years are labeled by the calendar year in which they end.
+- **XBRL coverage.** Gross profit is taken from the GrossProfit tag or, if a
+  company does not report it (Alphabet, Walmart), revenue minus cost of revenue.
+  Fiscal years are labeled by the calendar year in which they end, except that a
+  52/53-week year ending in the first week of January counts as the previous year
+  (J&J's FY2020 ended January 3, 2021).
+- **Ticker changes.** The SEC ticker list is current, not historical. `XOM` now
+  maps to a new holding company, so the backtest uses Exxon Mobil Corp's original
+  CIK (see `HISTORICAL_CIK` in `sec_data.py`).
+- **MD&A extraction** is checked on every 10-K in the sample. Most filings use
+  "Item 7" headings; Intel and Honeywell use a cross-reference index instead, and
+  their MD&A is found by its title. Gemini answers are cached with a fingerprint
+  of the MD&A they were built from and recomputed if the text changes.
 - **10-Ks that put the MD&A in an exhibit** give the LLM nothing to read; those
   cases are kept (no override, as in the app) and counted in `summary.md`.
 
