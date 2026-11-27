@@ -5,7 +5,7 @@ VERSION: v4-deterministic-2026-04
   - Reflector logs issues but no longer mutates assumptions
   - Analyst layer is the sole LLM-driven override path
   - MD&A wiring fixed (reads data["filing_10k_excerpt"])
-  - Confidence threshold lowered to "medium" for analyst proposals
+  - Confidence threshold for analyst proposals comes from config.MIN_OVERRIDE_CONFIDENCE
 """
 
 import json
@@ -13,17 +13,19 @@ import logging
 import pandas as pd
 import agent.gemini_client as _gc
 
-from config import DEFAULT_DISCOUNT_RATE, DEFAULT_TERMINAL_GROWTH_RATE
+from config import DEFAULT_DISCOUNT_RATE, DEFAULT_TERMINAL_GROWTH_RATE, MIN_OVERRIDE_CONFIDENCE
 from agent.gemini_client import generate_with_fallback, last_used_model as _lum
 from agent.reflector import reflect_on_output
 from tools.yfinance_tool import get_all_statements, get_company_info
 from tools.sec_edgar import get_10k_text, extract_mdna
 from tools.fred_tool import get_macro_snapshot, get_risk_free_rate
-from models.three_statement_model import compute_historical_ratios, project_income_statement, project_free_cash_flow
+from models.three_statement_model import (
+    compute_historical_ratios, project_income_statement, project_free_cash_flow, latest_value,
+)
 from models.dcf import run_dcf
 from models.comps import get_comps_table, compute_implied_valuation
 from report.generator import generate_report
-from agent.assumption_analyst import analyze_and_adjust_assumptions
+from agent.assumption_analyst import analyze_and_adjust_assumptions, applied_keys_from_trace as _applied_keys
 from models.assumptions import (  # noqa: F401  (re-exported for backward compatibility)
     HARD_GROWTH_CEILING, MARGIN_PEAK_MULTIPLE, build_base_assumptions,
     _cap_forward_growth, _capped_margin, _choose_growth_high,
@@ -111,7 +113,8 @@ def _format_analyst_trace(analyst_trace: dict) -> str:
     proposals = analyst_trace.get("proposals", {})
     applied = analyst_trace.get("applied_override_count", 0)
     tone = signals.get("management_tone", "not assessed")
-    confidence_used = analyst_trace.get("min_confidence_used", "medium")
+    confidence_used = analyst_trace.get("min_confidence_used", MIN_OVERRIDE_CONFIDENCE)
+    applied_keys = _applied_keys(analyst_trace)
 
     lines = [
         "## AI Analyst Layer",
@@ -140,7 +143,7 @@ def _format_analyst_trace(analyst_trace: dict) -> str:
             conf = proposal.get("confidence", "low")
             val = proposal.get("value")
             reasoning = proposal.get("reasoning", "")
-            applied_marker = "✓" if conf in ("medium", "high") else "✗"
+            applied_marker = "✓" if key in applied_keys else "✗"
             val_str = f"{val:.1%}" if val is not None else "-"
             lines.append(f"- {applied_marker} **{key}** → {val_str} ({conf}) - {reasoning}")
 
@@ -322,8 +325,7 @@ def run_analysis(ticker: str, progress_callback=None) -> dict:
 
                 info = data.get("info", {})
 
-                last_hist_rev = float(income["Total Revenue"].iloc[0]) \
-                    if "Total Revenue" in income.columns else None
+                last_hist_rev = latest_value(income, "Total Revenue", default=None)
 
                 assumptions, growth_high_source = build_base_assumptions(
                     ratios,
@@ -365,7 +367,6 @@ def run_analysis(ticker: str, progress_callback=None) -> dict:
                     mdna_text=mdna_text,
                     ratios=ratios,
                     ratio_derived_assumptions=assumptions,
-                    min_confidence="medium",
                 )
                 data["analyst_trace"] = analyst_trace
 
@@ -391,7 +392,7 @@ def run_analysis(ticker: str, progress_callback=None) -> dict:
                 income = data["income_statement"]
                 total_debt = 0
                 try:
-                    total_debt = float(bs["Total Debt"].iloc[0]) if "Total Debt" in bs.columns and pd.notna(bs["Total Debt"].iloc[0]) else 0
+                    total_debt = latest_value(bs, "Total Debt", default=0.0)
                 except Exception:
                     total_debt = 0
 
@@ -403,7 +404,7 @@ def run_analysis(ticker: str, progress_callback=None) -> dict:
                             interest_col = candidate
                             break
                     if interest_col and total_debt > 0:
-                        interest = abs(float(income[interest_col].iloc[0]))
+                        interest = abs(latest_value(income, interest_col, default=0.0))
                         if interest > 0:
                             cost_of_debt_pretax = interest / total_debt
                 except Exception:
@@ -438,20 +439,13 @@ def run_analysis(ticker: str, progress_callback=None) -> dict:
 
                 bs = data["balance_sheet"]
                 try:
-                    total_debt = bs["Total Debt"].iloc[0] if "Total Debt" in bs.columns else 0
-                    total_debt = float(total_debt) if pd.notna(total_debt) else 0
+                    total_debt = latest_value(bs, "Total Debt", default=0.0)
 
-                    liquid_assets = 0
                     if "Cash Cash Equivalents And Short Term Investments" in bs.columns:
-                        liquid_assets = bs["Cash Cash Equivalents And Short Term Investments"].iloc[0]
+                        liquid_assets = latest_value(bs, "Cash Cash Equivalents And Short Term Investments", default=0.0)
                     else:
-                        cash = bs["Cash And Cash Equivalents"].iloc[0] if "Cash And Cash Equivalents" in bs.columns else 0
-                        st_inv = bs["Other Short Term Investments"].iloc[0] if "Other Short Term Investments" in bs.columns else 0
-                        cash = float(cash) if pd.notna(cash) else 0
-                        st_inv = float(st_inv) if pd.notna(st_inv) else 0
-                        liquid_assets = cash + st_inv
-
-                    liquid_assets = float(liquid_assets) if pd.notna(liquid_assets) else 0
+                        liquid_assets = (latest_value(bs, "Cash And Cash Equivalents", default=0.0)
+                                         + latest_value(bs, "Other Short Term Investments", default=0.0))
                     net_debt = total_debt - liquid_assets
                 except Exception:
                     net_debt = 0
@@ -472,10 +466,9 @@ def run_analysis(ticker: str, progress_callback=None) -> dict:
                 income = data["income_statement"]
                 shares = info.get("shares_outstanding") or 1
 
-                # iloc[-1] = most recent year (FMP sorts oldest→newest)
-                last_rev = float(income["Total Revenue"].iloc[-1]) if "Total Revenue" in income.columns else 0
-                last_ni = float(income["Net Income"].iloc[-1]) if "Net Income" in income.columns else 0
-                last_ebitda = float(income["EBITDA"].iloc[-1]) if "EBITDA" in income.columns else 0
+                last_rev = latest_value(income, "Total Revenue")
+                last_ni = latest_value(income, "Net Income")
+                last_ebitda = latest_value(income, "EBITDA")
 
                 if comps_df is not None and not comps_df.empty:
                     comps_val = compute_implied_valuation(

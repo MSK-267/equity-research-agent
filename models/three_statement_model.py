@@ -71,6 +71,22 @@ def _first_present_column(df: pd.DataFrame, candidates: list) -> str:
     return None
 
 
+def latest_value(df: pd.DataFrame, column: str, default=0.0):
+    """Most recent non-missing value of a statement line, whatever the row order.
+
+    Statement rows are fiscal periods. FMP returns them oldest-first and the
+    yfinance fallback newest-first, so reading iloc[0] or iloc[-1] directly
+    picks the wrong year for one of the two sources. Sorting by date first
+    makes "latest" mean latest for both.
+    """
+    if df is None or column not in getattr(df, "columns", []):
+        return default
+    series = df[column].dropna()
+    if series.empty:
+        return default
+    return float(series.sort_index().iloc[-1])
+
+
 def compute_historical_ratios(income: pd.DataFrame, balance: pd.DataFrame, cash_flow: pd.DataFrame = None) -> dict:
     """Derive key ratios from historical statements to use as projection assumptions.
 

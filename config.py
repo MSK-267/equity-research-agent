@@ -22,4 +22,8 @@ DEFAULT_DISCOUNT_RATE = 0.10
 
 # Analyst layer: minimum Gemini confidence level to override ratio-derived assumptions
 # Options: "low", "medium", "high". Higher = more conservative (trust ratios more).
-MIN_OVERRIDE_CONFIDENCE = "high"
+# This is the single setting: the pipeline, the markdown report and the PDF all
+# read it. "medium" is what the app has always applied in practice (and what the
+# technical report describes); it was previously hard-coded in the orchestrator
+# while this file said "high".
+MIN_OVERRIDE_CONFIDENCE = "medium"

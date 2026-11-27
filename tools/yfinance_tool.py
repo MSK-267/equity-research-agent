@@ -272,9 +272,10 @@ def _yf_fetch_all(ticker: str) -> dict:
 
     return {
         "info": info_dict,
-        "income_statement": stock.financials.T,
-        "balance_sheet": stock.balance_sheet.T,
-        "cash_flow": stock.cashflow.T,
+        # yfinance returns newest-first; sort so both sources are oldest-first.
+        "income_statement": stock.financials.T.sort_index(),
+        "balance_sheet": stock.balance_sheet.T.sort_index(),
+        "cash_flow": stock.cashflow.T.sort_index(),
     }
 
 

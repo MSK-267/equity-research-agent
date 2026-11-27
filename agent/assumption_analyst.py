@@ -268,10 +268,33 @@ def propose_assumptions(
 # Step 3: merge proposals into ratio-derived assumptions
 # ----------------------------------------------------------------------
 
+def meets_threshold(confidence: str, min_confidence: str = None) -> bool:
+    """True if a proposal's confidence is at or above the threshold (config by default)."""
+    threshold = (min_confidence or MIN_OVERRIDE_CONFIDENCE).lower()
+    return CONFIDENCE_RANK.get(str(confidence).lower(), 0) >= CONFIDENCE_RANK.get(threshold, 2)
+
+
+def applied_keys_from_trace(trace: dict) -> set:
+    """Keys the analyst layer actually applied, for reports.
+
+    Uses the recorded list when present. Older saved traces (e.g. the demo
+    cache) lack it, so fall back to the threshold that run used.
+    """
+    if not trace:
+        return set()
+    if "applied_keys" in trace:
+        return set(trace["applied_keys"])
+    threshold = trace.get("min_confidence_used")
+    return {k for k, p in (trace.get("proposals") or {}).items()
+            if isinstance(p, dict) and p.get("value") is not None
+            and meets_threshold(p.get("confidence", "low"), threshold)}
+
+
 def apply_proposals(
     assumptions: dict,
     proposals: dict,
     min_confidence: str = None,
+    applied_keys: list = None,
 ) -> dict:
     """Override assumption keys where Gemini returned sufficient confidence.
 
@@ -281,6 +304,8 @@ def apply_proposals(
     - The original assumptions dict is NOT mutated.
 
     Logs every decision (applied / rejected / clipped) for debuggability.
+    If applied_keys is a list, the keys actually applied are appended to it,
+    so reports show exactly what changed.
     """
     min_confidence = min_confidence or MIN_OVERRIDE_CONFIDENCE
     min_rank = CONFIDENCE_RANK.get(min_confidence.lower(), 2)
@@ -289,7 +314,7 @@ def apply_proposals(
     applied_count = 0
 
     for key, proposal in proposals.items():
-        if not isinstance(proposal, dict):
+        if not isinstance(proposal, dict) or key not in PROPOSABLE_KEYS:
             continue
 
         raw_value = proposal.get("value")
@@ -325,6 +350,8 @@ def apply_proposals(
 
         merged[key] = value
         applied_count += 1
+        if applied_keys is not None:
+            applied_keys.append(key)
         logger.info(
             f"[analyst-v1] {key}: OVERRIDE applied. "
             f"ratio={original} → gemini={value} (confidence={confidence}). "
@@ -411,8 +438,8 @@ def analyze_and_adjust_assumptions(
     """Orchestrates the full analyst flow. Call this from BUILD_PROJECTIONS.
 
     Args:
-        min_confidence: Override the config-level MIN_OVERRIDE_CONFIDENCE.
-            Pass "medium" to accept medium+high proposals.
+        min_confidence: Override the config-level MIN_OVERRIDE_CONFIDENCE
+            (normally leave as None so config.py is the single setting).
 
     Returns:
         (adjusted_assumptions, analyst_trace)
@@ -422,17 +449,18 @@ def analyze_and_adjust_assumptions(
     transcript = fetch_earnings_call_transcript(ticker)
     signals = summarize_forward_signals(ticker, sector, mdna_text, transcript)
     proposals = propose_assumptions(ticker, sector, ratios, signals)
-    adjusted = apply_proposals(ratio_derived_assumptions, proposals, min_confidence=effective_confidence)
+    applied_keys = []
+    adjusted = apply_proposals(ratio_derived_assumptions, proposals,
+                               min_confidence=effective_confidence, applied_keys=applied_keys)
 
     trace = {
         "forward_signals": signals,
         "proposals": proposals,
         "min_confidence_used": effective_confidence,
-        "applied_override_count": sum(
-            1 for k, v in proposals.items()
-            if isinstance(v, dict)
-            and CONFIDENCE_RANK.get(str(v.get("confidence", "low")).lower(), 0)
-               >= CONFIDENCE_RANK.get(effective_confidence.lower(), 2)
-        ),
+        # Recorded by apply_proposals itself, so the count and the report's
+        # "applied" marks match what actually changed (a proposal with a
+        # missing or non-numeric value is not counted).
+        "applied_keys": applied_keys,
+        "applied_override_count": len(applied_keys),
     }
     return adjusted, trace

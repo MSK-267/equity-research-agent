@@ -230,7 +230,7 @@ def _assumptions_grid(assumptions, wacc, tg):
     return tbl
 
 
-def _proposals_tbl(proposals):
+def _proposals_tbl(proposals, applied=None):
     from reportlab.platypus import Table, Paragraph
     from reportlab.lib.units import mm
     C = _colors()
@@ -245,7 +245,7 @@ def _proposals_tbl(proposals):
         conf = p.get("confidence", "low")
         val  = p.get("value")
         rsn  = (p.get("reasoning") or "")[:110]
-        mark = "YES" if conf in ("medium", "high") else "no"
+        mark = "YES" if applied is not None and key in applied else "no"
         val_s = _pct(val) if val is not None else "-"
         rows.append([mark, key.replace("_", " "), val_s, conf, rsn])
 
@@ -398,7 +398,8 @@ def _build_pdf(data: dict, buf):
     if isinstance(signals.get("key_risks"), list) and signals["key_risks"]:
         story.append(Paragraph(f"<b>Key Risks:</b> {' • '.join(signals['key_risks'][:3])}", S["body"]))
 
-    pt = _proposals_tbl(proposals)
+    from agent.assumption_analyst import applied_keys_from_trace
+    pt = _proposals_tbl(proposals, applied_keys_from_trace(analyst_trace))
     if pt:
         story.append(Spacer(1, 6))
         story.append(pt)
