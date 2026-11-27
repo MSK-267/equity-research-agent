@@ -121,9 +121,12 @@ def build_summarize_prompt(
     )
 
 
-def build_propose_prompt(ticker: str, sector: str, ratios: dict, forward_signals: dict) -> str:
+def build_propose_prompt(ticker: str, sector: str, ratios: dict, forward_signals: dict,
+                         variant: str = "original") -> str:
+    """variant: "original" (the live app's prompt) or "fixed" (no example values)."""
     relevant_ratios = {k: v for k, v in ratios.items() if k in ANALYST_RATIO_KEYS}
-    return PROPOSE_PROMPT.format(
+    template = PROPOSE_PROMPT if variant == "original" else PROMPT_VARIANTS[variant]
+    return template.format(
         ticker=ticker,
         sector=sector or "Unknown",
         ratios_json=json.dumps(relevant_ratios, indent=2, default=str),
@@ -203,6 +206,28 @@ Rules:
 - Use 'low' when signals are silent, generic, or contradict the ratio - this means 'keep the historical ratio'.
 - Every proposal needs reasoning. If you write generic reasoning like 'historical trend continues', set confidence to 'low'.
 """
+
+
+# ----------------------------------------------------------------------
+# Prompt variant without an example value.
+# The original prompt shows "value": 0.28 in its JSON template and
+# "0.28 = 28%" in its rules. In backtesting, Gemini proposed exactly 0.28
+# near-term growth for unrelated companies (an anchoring effect). This
+# variant is identical except that both example numbers are removed, so the
+# backtest can measure how much the example steers the answers.
+# The live app still uses the original prompt.
+# ----------------------------------------------------------------------
+_ANCHOR_EDITS = [
+    ('"value": 0.28,', '"value": <decimal>,'),
+    ("- All values are decimals (0.28 = 28%, NOT 28).",
+     "- All values are decimal fractions, not percentages (write p% as p/100)."),
+]
+PROPOSE_PROMPT_NO_ANCHOR = PROPOSE_PROMPT
+for _old, _new in _ANCHOR_EDITS:
+    assert _old in PROPOSE_PROMPT_NO_ANCHOR, f"prompt changed; update _ANCHOR_EDITS ({_old})"
+    PROPOSE_PROMPT_NO_ANCHOR = PROPOSE_PROMPT_NO_ANCHOR.replace(_old, _new)
+
+PROMPT_VARIANTS = {"original": PROPOSE_PROMPT, "fixed": PROPOSE_PROMPT_NO_ANCHOR}
 
 
 def propose_assumptions(

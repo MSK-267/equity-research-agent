@@ -8,6 +8,8 @@ forecasts four ways, and records them next to what actually happened:
   ratio_baseline  the agent's ratio-derived assumptions (no LLM)
   llm_medium      baseline + Gemini overrides with medium or high confidence (the live app's setting)
   llm_high        baseline + Gemini overrides with high confidence only
+  llm_*_fixed     the same, using a proposal prompt without the example value 0.28
+                  (same MD&A summary as the original prompt; one extra Gemini call)
 
 Usage (from the repository root):
     python -m backtest.run                                  # default tickers and years
@@ -162,13 +164,18 @@ def count_overrides(base: dict, adjusted: dict) -> int:
 # LLM with on-disk cache
 # ----------------------------------------------------------------------
 
-def cached_analyst(cache_dir, ticker, year, condition, label, sector, mdna, ratios, generate, model):
-    path = os.path.join(cache_dir, f"{ticker}_{year}_{condition}.json")
+def cached_analyst(cache_dir, ticker, year, condition, label, sector, mdna, ratios, generate, model,
+                   prompt_variant="original", signals=None):
+    """Run (or load) one case. Original-prompt files keep their pilot-era names;
+    fixed-prompt files get a _fixed suffix."""
+    suffix = "" if prompt_variant == "original" else f"_{prompt_variant}"
+    path = os.path.join(cache_dir, f"{ticker}_{year}_{condition}{suffix}.json")
     if os.path.exists(path):
         with open(path) as f:
             return json.load(f), False
-    result = run_analyst(label, sector, mdna, ratios, generate)
-    result.update({"model": model, "label": label,
+    result = run_analyst(label, sector, mdna, ratios, generate,
+                         prompt_variant=prompt_variant, signals=signals)
+    result.update({"model": model, "label": label, "prompt": prompt_variant,
                    "created": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     with open(path, "w") as f:
         json.dump(result, f, indent=2, default=str)
@@ -180,7 +187,7 @@ def cached_analyst(cache_dir, ticker, year, condition, label, sector, mdna, rati
 # ----------------------------------------------------------------------
 
 def run(tickers, years, conditions, out_dir, cache_dir, generate=None, model="", sleep=0.0,
-        client=None):
+        client=None, prompts=("original",)):
     os.makedirs(out_dir, exist_ok=True)
     llm_dir = os.path.join(out_dir, "llm_cache")
     os.makedirs(llm_dir, exist_ok=True)
@@ -242,9 +249,23 @@ def run(tickers, years, conditions, out_dir, cache_dir, generate=None, model="",
                     masked = condition == "masked"
                     label = MASK if masked else company.ticker
                     mdna = mask_text(c["mdna"], company.variants, company.ticker) if masked else c["mdna"]
+                    sector = company.profile["sector"]
                     try:
+                        # The original prompt always runs: its MD&A summary is reused by the
+                        # fixed prompt, so both variants see exactly the same signals.
                         res, fresh = cached_analyst(llm_dir, company.ticker, year, condition, label,
-                                                    company.profile["sector"], mdna, ratios, generate, model)
+                                                    sector, mdna, ratios, generate, model)
+                        results = {"original": res}
+                        if "fixed" in prompts:
+                            if res.get("signals"):
+                                fres, ffresh = cached_analyst(
+                                    llm_dir, company.ticker, year, condition, label, sector, mdna,
+                                    ratios, generate, model, prompt_variant="fixed",
+                                    signals=res["signals"])
+                                fresh = fresh or ffresh
+                            else:  # no MD&A or unreadable summary: same outcome, no call needed
+                                fres = {**res, "proposals": {}, "prompt": "fixed"}
+                            results["fixed"] = fres
                     except Exception as e:  # API failure: not cached, retried next run
                         cases.append({**case_row, "status": "llm_error", "reason": repr(e)[:300]})
                         logger.error(f"{ticker} {year} {condition}: Gemini call failed: {e}")
@@ -252,36 +273,43 @@ def run(tickers, years, conditions, out_dir, cache_dir, generate=None, model="",
                     if fresh and sleep:
                         time.sleep(sleep)
 
-                    props = res.get("proposals", {})
-                    for variant, threshold in (("llm_medium", "medium"), ("llm_high", "high")):
-                        adjusted = apply_proposals(base, props, min_confidence=threshold)
-                        add_rows(condition, variant, model_forecasts(hist, adjusted))
-                        case_row[f"overrides_{threshold}"] = count_overrides(base, adjusted)
-                    case_row.update({"status": "ok" if res["status"] in ("ok", "no_mdna") else "llm_parse_error",
-                                     "llm_status": res["status"], "model": res.get("model", ""),
-                                     "tone": res.get("signals", {}).get("management_tone")})
-
                     realized = {
                         "revenue_growth_y1": actuals[1]["Total Revenue"] / info["last_revenue"] - 1,
                     }
                     last_h = max(actuals)
                     for m in ("gross_margin", "operating_margin", "net_margin"):
                         realized[m] = _actual_value(actuals[last_h], m)
-                    for key, p in props.items():
-                        base_key, target = PROPOSAL_TARGETS.get(key, (None, None))
-                        try:
-                            proposed = float(p.get("value"))
-                        except (TypeError, ValueError):
-                            proposed = float("nan")
-                        proposals_rows.append({
-                            **info, "condition": condition, "key": key,
-                            "confidence": str(p.get("confidence", "low")).lower(),
-                            "proposed": proposed,
-                            "baseline": base.get(base_key) if base_key else None,
-                            "realized": realized.get(target) if target else None,
-                            "realized_horizon": (1 if target == "revenue_growth_y1" else last_h) if target else None,
-                            "reasoning": p.get("reasoning", ""),
-                        })
+
+                    statuses = []
+                    for prompt in prompts:
+                        r = results[prompt]
+                        suffix = "" if prompt == "original" else f"_{prompt}"
+                        props = r.get("proposals", {})
+                        statuses.append(r["status"])
+                        for variant, threshold in (("llm_medium", "medium"), ("llm_high", "high")):
+                            adjusted = apply_proposals(base, props, min_confidence=threshold)
+                            add_rows(condition, variant + suffix, model_forecasts(hist, adjusted))
+                            case_row[f"overrides_{threshold}{suffix}"] = count_overrides(base, adjusted)
+                        case_row[f"llm_status{suffix}"] = r["status"]
+                        for key, p in props.items():
+                            base_key, target = PROPOSAL_TARGETS.get(key, (None, None))
+                            try:
+                                proposed = float(p.get("value"))
+                            except (TypeError, ValueError):
+                                proposed = float("nan")
+                            proposals_rows.append({
+                                **info, "condition": condition, "prompt": prompt, "key": key,
+                                "confidence": str(p.get("confidence", "low")).lower(),
+                                "proposed": proposed,
+                                "baseline": base.get(base_key) if base_key else None,
+                                "realized": realized.get(target) if target else None,
+                                "realized_horizon": (1 if target == "revenue_growth_y1" else last_h) if target else None,
+                                "reasoning": p.get("reasoning", ""),
+                            })
+                    case_row.update({
+                        "status": "ok" if all(st in ("ok", "no_mdna") for st in statuses) else "llm_parse_error",
+                        "model": res.get("model", ""),
+                        "tone": res.get("signals", {}).get("management_tone")})
                 cases.append(case_row)
             logger.info(f"{ticker} {year}: done ({len(actuals)} realized years, MD&A {len(c['mdna']):,} chars)")
 
@@ -305,6 +333,8 @@ def main(argv=None):
                    help="as-of fiscal years (default 2019-2022, so three realized years exist)")
     p.add_argument("--conditions", nargs="+", default=["masked"], choices=["masked", "named"],
                    help="masked hides the company name from Gemini; named shows it")
+    p.add_argument("--prompts", nargs="+", default=["original", "fixed"], choices=["original", "fixed"],
+                   help="original = the app's proposal prompt; fixed = same prompt without the 0.28 example")
     p.add_argument("--model", default="gemini-2.5-flash", help="single Gemini model for every case")
     p.add_argument("--temperature", type=float, default=0.0)
     p.add_argument("--sleep", type=float, default=4.0, help="seconds between cases (free-tier rate limits)")
@@ -333,7 +363,7 @@ def main(argv=None):
                    "started": datetime.now(timezone.utc).isoformat(timespec="seconds")}, f, indent=2)
 
     fc, props, cases = run(tickers, args.years, args.conditions, args.out, args.cache,
-                           generate=generate, model=args.model, sleep=args.sleep)
+                           generate=generate, model=args.model, sleep=args.sleep, prompts=args.prompts)
     status = cases["status"].value_counts().to_dict() if not cases.empty else {}
     print(f"\nDone. {len(fc)} forecast rows, {len(props)} proposals. Case status: {status}")
     if fc.empty:

@@ -171,3 +171,32 @@ def test_skip_llm_runs_baseline_only(client, tmp_path):
         f.write("\r\n")
     report = analyze.analyze(str(out), B=100)
     assert "Forecast accuracy by method" in report
+
+
+def test_fixed_prompt_reuses_summary_and_measures_anchoring(client, tmp_path):
+    prompts = []
+    out = tmp_path / "results"
+    fc, props, cases = run(["AAA", "BBB", "CCC", "DDD"], [2019, 2020, 2021], ["masked"], str(out), None,
+                           generate=fake_generate(prompts), model="fake", client=client,
+                           prompts=["original", "fixed"])
+    summaries = [p for p in prompts if "extracting forward-looking signals" in p]
+    proposals = [p for p in prompts if "extracting forward-looking signals" not in p]
+    assert len(proposals) == 2 * len(summaries)              # one summary feeds both prompts
+    assert sum('"value": 0.28' in p for p in proposals) == len(summaries)
+    fixed = [p for p in proposals if '"value": <decimal>' in p]
+    assert len(fixed) == len(summaries)
+    assert not any('"value": 0.28' in p or "0.28 = 28%" in p for p in fixed)
+    assert {"llm_medium_fixed", "llm_high_fixed"} <= set(fc["variant"])
+    assert os.path.exists(out / "llm_cache" / "AAA_2020_masked_fixed.json")
+
+    report = analyze.analyze(str(out), B=100)
+    anchor = pd.read_csv(out / "table_anchoring.csv").set_index("prompt")
+    assert anchor.loc["original", "share_equal_0.28"] == 1.0
+    assert anchor.loc["fixed", "share_equal_0.28"] == 0.0
+    assert "Prompt anchoring" in report
+
+    # Re-running makes no new calls, and an original-only run reuses the same cache.
+    n = len(prompts)
+    run(["AAA"], [2020], ["masked"], str(out), None, generate=fake_generate(prompts),
+        model="fake", client=client, prompts=["original"])
+    assert len(prompts) == n

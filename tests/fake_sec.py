@@ -116,7 +116,9 @@ def fake_generate(prompts_seen=None, fail_on=None):
                                              "management_tone": tone}) + "\n```"
         confs = ["high", "medium", "low"]
         return json.dumps({"proposals": {
-            "revenue_growth_high": {"value": 0.02 + (h % 10) / 100, "confidence": confs[h % 3],
+            # Like the real model, copy the prompt's example value when it is shown.
+            "revenue_growth_high": {"value": 0.28 if '"value": 0.28' in prompt else 0.02 + (h % 10) / 100,
+                                    "confidence": confs[h % 3],
                                     "reasoning": "test"},
             "operating_margin_terminal": {"value": 0.10 + (h % 7) / 100,
                                           "confidence": confs[(h // 3) % 3], "reasoning": "test"},

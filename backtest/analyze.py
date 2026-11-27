@@ -26,12 +26,16 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-VARIANTS = ["naive", "ratio_baseline", "llm_medium", "llm_high"]
+VARIANTS = ["naive", "ratio_baseline", "llm_medium", "llm_high", "llm_medium_fixed", "llm_high_fixed"]
+LLM_VARIANTS = VARIANTS[2:]
+ANCHOR_VALUE = 0.28  # the example value in the app's original proposal prompt
 VARIANT_LABELS = {
     "naive": "Naive (no change)",
     "ratio_baseline": "Ratio model (no LLM)",
     "llm_medium": "LLM overrides, medium+",
     "llm_high": "LLM overrides, high only",
+    "llm_medium_fixed": "LLM medium+, fixed prompt",
+    "llm_high_fixed": "LLM high only, fixed prompt",
 }
 METRIC_LABELS = {
     "revenue": "Revenue (abs. log error, %)",
@@ -204,7 +208,7 @@ def masking_table(w, B, rng):
     if "condition" not in w or set(w["condition"]) < {"masked", "named"}:
         return pd.DataFrame()
     rows = []
-    for var in ("llm_medium", "llm_high"):
+    for var in LLM_VARIANTS:
         if var not in w:
             continue
         d = w.assign(diff=w[var] - w["ratio_baseline"])
@@ -220,6 +224,27 @@ def masking_table(w, B, rng):
     return pd.DataFrame(rows)
 
 
+def anchoring_table(props: pd.DataFrame) -> pd.DataFrame:
+    """How often near-term growth proposals equal the prompt's example value."""
+    if props.empty or "prompt" not in props:
+        return pd.DataFrame()
+    g = props[props["key"] == "revenue_growth_high"].dropna(subset=["proposed"])
+    rows = []
+    for (cond, prompt), x in g.groupby(["condition", "prompt"]):
+        at_anchor = np.isclose(x["proposed"], ANCHOR_VALUE)
+        rows.append({
+            "condition": cond, "prompt": prompt, "n": len(x),
+            "share_equal_0.28": at_anchor.mean(),
+            "mean_proposed": x["proposed"].mean(),
+            "mean_baseline": x["baseline"].mean(),
+            "mean_realized": x["realized"].mean(),
+            "mean_abs_err_proposed_pp": 100 * np.abs(x["proposed"] - x["realized"]).mean(),
+            "mean_abs_err_baseline_pp": 100 * np.abs(x["baseline"] - x["realized"]).mean(),
+            "share_medium_or_high": x["confidence"].isin(["medium", "high"]).mean(),
+        })
+    return pd.DataFrame(rows)
+
+
 # ----------------------------------------------------------------------
 # Figures
 # ----------------------------------------------------------------------
@@ -227,7 +252,14 @@ def masking_table(w, B, rng):
 SERIES = {  # validated categorical slots 1-4; markers keep identity off color alone
     "naive": ("#257de0", "o"), "ratio_baseline": ("#f47230", "s"),
     "llm_medium": ("#00b894", "^"), "llm_high": ("#f2a600", "D"),
+    "llm_medium_fixed": ("#f2a600", "D"),  # same slot: the figure never shows both
 }
+
+
+def figure_variants(available) -> list:
+    """Four series at most, so every line keeps a validated color and marker."""
+    fourth = "llm_medium_fixed" if "llm_medium_fixed" in available else "llm_high"
+    return [v for v in ("naive", "ratio_baseline", "llm_medium", fourth) if v in available]
 INK, INK2, GRID = "#1f1f1f", "#666666", "#e7e7e7"
 
 
@@ -239,7 +271,7 @@ def figure_accuracy(acc: pd.DataFrame, condition: str, path: str):
     a = acc[acc["condition"] == condition]
     metrics = [m for m in METRIC_LABELS if m in set(a["metric"])]
     fig, axes = plt.subplots(1, len(metrics), figsize=(3.6 * len(metrics), 3.6), squeeze=False)
-    variants = [v for v in VARIANTS if v in set(a["variant"])]
+    variants = figure_variants(set(a["variant"]))
     offsets = np.linspace(-0.15, 0.15, len(variants))
     for ax, metric in zip(axes[0], metrics):
         for off, var in zip(offsets, variants):
@@ -359,21 +391,30 @@ def analyze(results_dir: str, B: int = 5000, seed: int = 0) -> str:
 
     acc = accuracy_table(errors_common, B, rng)
     comps = []
-    for chal in ("llm_medium", "llm_high"):
+    for chal in LLM_VARIANTS:
         comps.append(comparison_table(w_common, chal, "ratio_baseline", B, rng))
     comp = pd.concat([c for c in comps if not c.empty], ignore_index=True) if any(
         not c.empty for c in comps) else pd.DataFrame()
     if not comp.empty:
         comp["p_holm"] = holm(comp["p_wilcoxon"])
     base_vs_naive = comparison_table(w_common, "ratio_baseline", "naive", B, rng)
+    fixed_vs_orig = pd.concat([comparison_table(w_common, f"{v}_fixed", v, B, rng)
+                               for v in ("llm_medium", "llm_high")], ignore_index=True)
+    anchor = anchoring_table(props)
+    if not props.empty and "prompt" in props:
+        # Calibration is reported separately for each prompt.
+        props = props.assign(condition=np.where(props["prompt"] == "original", props["condition"],
+                                                props["condition"] + ", " + props["prompt"] + " prompt"))
     cal = calibration_table(props)
     conf_tests = confidence_test(props) if not props.empty else {}
     mask = masking_table(w_common, B, rng)
 
     for cond in sorted(set(acc["condition"])):
         figure_accuracy(acc, cond, os.path.join(fig_dir, f"accuracy_{cond}.png"))
-        if not cal.empty:
-            figure_calibration(cal, cond, os.path.join(fig_dir, f"calibration_{cond}.png"))
+    if not cal.empty:
+        for cond in sorted(set(cal["condition"])):
+            slug = cond.replace(", ", "_").replace(" ", "_")
+            figure_calibration(cal, cond, os.path.join(fig_dir, f"calibration_{slug}.png"))
 
     out = ["# Backtest results\n",
            f"Bootstrap resamples: {B} (companies resampled as clusters), seed {seed}.\n"]
@@ -450,6 +491,17 @@ def analyze(results_dir: str, B: int = 5000, seed: int = 0) -> str:
                    "company it is reading about, a sign that it recalls how things turned out.\n\n")
         out.append(_fmt(mask, digits=3))
 
+    out.append("\n## 6. Prompt anchoring: does the example value 0.28 steer Gemini?\n")
+    out.append("The app's proposal prompt shows `\"value\": 0.28` as an example. The fixed prompt is "
+               "identical without that number, and both use the same MD&A summary.\n\n"
+               "Near-term growth proposals by prompt:\n\n")
+    out.append(_fmt(anchor, digits=3))
+    out.append("\nForecast errors, fixed prompt minus original prompt (negative = fixed prompt "
+               "more accurate):\n\n")
+    out.append(_fmt(fixed_vs_orig[fixed_vs_orig["n_changed"] > 0] if not fixed_vs_orig.empty else fixed_vs_orig,
+                    ["condition", "metric", "horizon", "challenger", "n", "n_changed", "mean_diff",
+                     "ci_low", "ci_high", "share_better_when_changed", "p_wilcoxon"], digits=3))
+
     out.append("\n## Figures\n")
     for f in sorted(os.listdir(fig_dir)):
         out.append(f"![{f}](figures/{f})\n")
@@ -458,7 +510,8 @@ def analyze(results_dir: str, B: int = 5000, seed: int = 0) -> str:
     with open(os.path.join(results_dir, "summary.md"), "w") as f:
         f.write(report)
     for name, df in (("accuracy", acc), ("comparison", comp), ("baseline_vs_naive", base_vs_naive),
-                     ("calibration", cal), ("masking", mask)):
+                     ("calibration", cal), ("masking", mask), ("anchoring", anchor),
+                     ("fixed_vs_original", fixed_vs_orig)):
         if df is not None and not df.empty:
             df.to_csv(os.path.join(results_dir, f"table_{name}.csv"), index=False)
     return report

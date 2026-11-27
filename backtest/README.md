@@ -15,6 +15,10 @@ own later 10-K filings as the answer key.
    do better when it can see the company's name (so it may recall what
    happened) than when the name is masked?
 4. **Sanity check.** Does the ratio model beat a naive "no change" forecast?
+5. **Prompt anchoring.** The app's proposal prompt shows `"value": 0.28` as an
+   example, and in the pilot Gemini proposed exactly 28% near-term growth for
+   3 of 6 company-years (including Coca-Cola). Does removing that example
+   change the proposals and the forecast accuracy?
 
 ## Design
 
@@ -23,7 +27,8 @@ own later 10-K filings as the answer key.
 | Sample | 41 large US non-financial companies (`tickers.txt`), as-of fiscal years 2019-2022 |
 | Inputs | Point-in-time: only figures filed on or before that year's 10-K date, from SEC XBRL data |
 | Outcomes | Revenue and gross, operating and net margin, as first reported in the following 10-Ks |
-| Methods compared | Naive, ratio model, ratio model + Gemini overrides at medium+ and at high confidence |
+| Methods compared | Naive, ratio model, ratio model + Gemini overrides at medium+ and at high confidence, each with the original and the fixed (no example value) proposal prompt |
+| Prompt comparison | Both prompts receive the same MD&A summary (one summary call, two proposal calls), so only the prompt wording differs |
 | LLM | One pinned model (default `gemini-2.5-flash`), temperature 0, the app's own prompts |
 | Errors | Revenue: 100 x abs(log(predicted / actual)). Margins: abs. error in percentage points |
 | Inference | Paired differences; 95% CIs from a bootstrap that resamples companies; Wilcoxon signed-rank on per-company means; Holm correction; Wilson CIs and Fisher's exact test for calibration |
@@ -50,17 +55,20 @@ SEC_EDGAR_USER_AGENT=Your Name your.email@rutgers.edu
    ```
    Open `backtest/results/summary.md` and `cases.csv` to see that cases load.
 
-2. **Full run, company names masked (about 330 Gemini calls):**
+2. **Full run, company names masked, both prompts (about 490 Gemini calls):**
    ```bash
    python -m backtest.run
    ```
+   Each company-year makes three calls: one MD&A summary, then a proposal
+   call with each prompt. Use `--prompts original` to test only the app's
+   current prompt (about 330 calls).
    On Gemini's free tier the default 4-second pause keeps you under the
    per-minute limit; the daily limit may stop the run partway. Just run the same
    command again later: SEC downloads and Gemini answers are cached, so it only
    makes the calls that are still missing. Cases that hit an API error are
    listed as `llm_error` and retried on the next run.
 
-3. **Look-ahead test (another ~330 calls):**
+3. **Look-ahead test (another ~490 calls):**
    ```bash
    python -m backtest.run --conditions masked named
    ```
@@ -81,10 +89,17 @@ SEC_EDGAR_USER_AGENT=Your Name your.email@rutgers.edu
 | `cases.csv` | Every company-year: used, skipped (and why), or failed |
 | `table_*.csv` | Each summary table as a CSV |
 | `figures/` | Accuracy by horizon, calibration by confidence |
-| `llm_cache/` | Gemini's raw answers per case (keep these: they are your evidence) |
+| `llm_cache/` | Gemini's raw answers per case (keep these: they are your evidence). `*_fixed.json` = fixed prompt |
 | `run_config.json` | Settings, model and git commit of the run |
 
 ## Limitations to discuss in the write-up
+
+- **Confidence labels.** In the pilot Gemini never used "high" (the prompt
+  reserves it for explicit numeric guidance, which 10-Ks rarely give), so the
+  "high only" variants may equal the ratio model and the calibration test may
+  have little data at that level.
+- **Product names.** Masking hides company names, but summaries still mention
+  products (Azure, Xbox, Office 365), so well-known companies stay recognizable.
 
 - **Survivorship bias.** The sample is companies that are large today.
 - **Masking is partial.** Product names and figures can still identify a company.

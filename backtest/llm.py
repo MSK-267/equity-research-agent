@@ -24,8 +24,13 @@ MIN_MDNA_CHARS = 500
 
 
 def run_analyst(label: str, sector: str, mdna: str, ratios: dict,
-                generate: Callable[[str], str]) -> dict:
+                generate: Callable[[str], str], prompt_variant: str = "original",
+                signals: dict = None) -> dict:
     """Return {"status", "signals", "proposals"}.
+
+    prompt_variant chooses the proposal prompt ("original" or "fixed"). Pass
+    signals from an earlier run to skip the summary call, so two prompt
+    variants are compared on exactly the same MD&A summary.
 
     status is one of:
       ok                    - both calls succeeded and parsed
@@ -38,15 +43,16 @@ def run_analyst(label: str, sector: str, mdna: str, ratios: dict,
     if not mdna or len(mdna.strip()) < MIN_MDNA_CHARS:
         return {"status": "no_mdna", "signals": {}, "proposals": {}}
 
-    raw = generate(build_summarize_prompt(label, sector, mdna, None))
-    try:
-        signals = json.loads(clean_json_text(raw))
-        if not isinstance(signals, dict):
-            raise ValueError("signals is not an object")
-    except (json.JSONDecodeError, ValueError):
-        return {"status": "parse_error_signals", "signals": {}, "proposals": {}, "raw": raw[:2000]}
+    if signals is None:
+        raw = generate(build_summarize_prompt(label, sector, mdna, None))
+        try:
+            signals = json.loads(clean_json_text(raw))
+            if not isinstance(signals, dict):
+                raise ValueError("signals is not an object")
+        except (json.JSONDecodeError, ValueError):
+            return {"status": "parse_error_signals", "signals": {}, "proposals": {}, "raw": raw[:2000]}
 
-    raw = generate(build_propose_prompt(label, sector, ratios, signals))
+    raw = generate(build_propose_prompt(label, sector, ratios, signals, prompt_variant))
     try:
         proposals = json.loads(clean_json_text(raw)).get("proposals", {})
         if not isinstance(proposals, dict):
