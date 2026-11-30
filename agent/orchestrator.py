@@ -23,6 +23,7 @@ from models.three_statement_model import (
     compute_historical_ratios, project_income_statement, project_free_cash_flow, latest_value,
 )
 from models.dcf import run_dcf
+from models.monte_carlo import load_default_cases, run_monte_carlo_dcf
 from models.comps import get_comps_table, compute_implied_valuation
 from report.generator import generate_report
 from agent.assumption_analyst import analyze_and_adjust_assumptions, applied_keys_from_trace as _applied_keys
@@ -192,6 +193,23 @@ def _fallback_report(data: dict) -> str:
 
     if gap_sentence:
         lines += ["## Market Implied Premium", gap_sentence, ""]
+
+    mc = dcf.get("monte_carlo")
+    if mc:
+        prob = mc.get("prob_above_market")
+        lines += [
+            "## Monte Carlo Valuation",
+            f"**Median fair value:** {fmt(mc['median'])} | "
+            f"**80% interval:** {fmt(mc['p10'])} to {fmt(mc['p90'])} | "
+            f"**50% interval:** {fmt(mc['p25'])} to {fmt(mc['p75'])}"
+            + (f" | **Probability above market price:** {prob:.0%}" if prob is not None else ""),
+            "",
+            f"{mc['n_sims']:,} draws. Revenue and net-margin paths resample the model's actual forecast "
+            f"errors from {mc['calibration_cases']} past cases ({mc['calibration_companies']} companies); "
+            f"WACC varies by ±{mc['wacc_sd']:.0%} (1 SD) and terminal growth over "
+            f"{mc['terminal_growth_range'][0]:.1%} to {mc['terminal_growth_range'][1]:.1%}.",
+            "",
+        ]
 
     lines += [
         "## Key Assumptions",
@@ -457,6 +475,22 @@ def run_analysis(ticker: str, progress_callback=None) -> dict:
                     net_debt=net_debt,
                     annual_share_reduction=data.get("annual_share_reduction", 0.0),
                 )
+
+                # Monte Carlo around the same inputs, calibrated on the
+                # backtest's measured forecast errors (skipped if no file).
+                mc_cases = load_default_cases()
+                if mc_cases is not None:
+                    try:
+                        dcf_result["monte_carlo"] = run_monte_carlo_dcf(
+                            data["projected_income"], data["assumptions"],
+                            wacc=wacc, terminal_growth=dcf_result["terminal_growth"],
+                            shares_outstanding=shares, net_debt=net_debt,
+                            annual_share_reduction=data.get("annual_share_reduction", 0.0),
+                            cases=mc_cases,
+                            market_price=info.get("current_price") or info.get("regularMarketPrice"),
+                        )
+                    except Exception as e:  # never let the simulation break a valuation
+                        logger.warning(f"[monte-carlo] skipped: {e}")
                 data["dcf"] = dcf_result
                 state["has_dcf"] = True
 

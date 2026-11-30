@@ -84,6 +84,10 @@ A standard DCF does not apply to banks, so JPM results are excluded here (see th
 
 The `backtest/` folder tests whether Gemini's assumption overrides make forecasts more accurate, using point-in-time SEC data for 41 companies (fiscal years 2019-2022) scored against what actually happened over the next three years. See [backtest/README.md](backtest/README.md) for the design and how to run it.
 
+## Monte Carlo DCF
+
+Besides the bear/base/bull cases, the DCF step reports a fair-value distribution from 10,000 simulations: median, 50% and 80% intervals, and the probability that fair value exceeds the market price. Revenue and net-margin uncertainty come from the model's measured past forecast errors (see [backtest/README.md](backtest/README.md#monte-carlo-dcf-calibration)); without a calibration file the app skips this and reports bear/base/bull only.
+
 ## Capstone direction
 
 The capstone extends this project with statistical evaluation: backtesting the pipeline at historical dates, measuring whether the LLM analyst layer improves forecast accuracy over the ratio-only baseline, checking whether Gemini's confidence labels are calibrated, and replacing fixed scenarios with Monte Carlo valuation ranges.

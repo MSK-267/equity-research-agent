@@ -359,6 +359,20 @@ def _build_pdf(data: dict, buf):
     story.append(_kpi_row(dcf.get("bear_price"), dcf.get("base_price"),
                           dcf.get("bull_price"), info.get("current_price")))
 
+    mc = dcf.get("monte_carlo")
+    if mc:
+        prob = mc.get("prob_above_market")
+        story.append(Spacer(1, 6))
+        story.append(Paragraph(
+            f"<b>Monte Carlo ({mc['n_sims']:,} draws):</b> median fair value {_fmt(mc['median'])}; "
+            f"80% interval {_fmt(mc['p10'])} to {_fmt(mc['p90'])}"
+            + (f"; probability above market price {prob:.0%}" if prob is not None else "") + ".",
+            S["body"]))
+        story.append(Paragraph(
+            f"Revenue and net-margin paths resample the model's measured forecast errors from "
+            f"{mc['calibration_cases']} past cases ({mc['calibration_companies']} companies); "
+            f"WACC and terminal growth also vary.", S["small"]))
+
     if gap:
         story.append(Spacer(1, 8))
         gap_tbl = Table([[Paragraph(gap, S["gap"])]], colWidths=[175*mm])

@@ -27,3 +27,8 @@ DEFAULT_DISCOUNT_RATE = 0.10
 # technical report describes); it was previously hard-coded in the orchestrator
 # while this file said "high".
 MIN_OVERRIDE_CONFIDENCE = "medium"
+
+# Monte Carlo DCF: backtest forecasts whose measured errors calibrate the
+# simulation (python -m backtest.run --skip-llm --out backtest/results_baseline).
+# If the file is missing, the app skips the simulation and reports bear/base/bull only.
+MC_CALIBRATION_FILE = "backtest/results_baseline/forecasts.csv"

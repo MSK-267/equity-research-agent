@@ -78,6 +78,35 @@ SEC_EDGAR_USER_AGENT=Your Name your.email@rutgers.edu
    python -m backtest.analyze
    ```
 
+## Monte Carlo DCF calibration
+
+The app's Monte Carlo DCF (`models/monte_carlo.py`) widens the revenue and
+net-margin forecasts by resampling the ratio model's real past forecast errors.
+Those errors come from a baseline-only backtest, which needs no Gemini calls:
+
+```bash
+python -m backtest.run --skip-llm --out backtest/results_baseline
+python -m backtest.mc_coverage backtest/results_baseline
+```
+
+The first command backtests all 41 default companies for fiscal 2019-2022 and
+writes `backtest/results_baseline/forecasts.csv`, the file named by
+`MC_CALIBRATION_FILE` in `config.py` (commit it so the app can use it). The
+second checks the intervals honestly: for each company, intervals are built
+only from the other companies' errors, and the share of that company's
+realized values falling inside should match the nominal level (50%, 80%, 90%).
+On a first sample of 77 cases from 20 companies, 80% intervals covered
+77-79% and 90% intervals 86-88% (slightly thin tails).
+
+Each simulation draw picks one whole past case (its revenue and margin errors
+for years 1-3, with year 3 carried to years 4-5), so the correlation between
+revenue and margin misses is kept. WACC varies as Normal(WACC, 1 point) and
+terminal growth as Uniform(g - 1, g + 1 point), keeping WACC at least 1 point
+above growth. The error distribution has fat tails (Intel's 2024 loss,
+J&J's 2023 separation gain), so report the median and percentile intervals,
+not the mean. With no randomness the simulation reproduces the DCF base price
+exactly (tested).
+
 ## Outputs (`backtest/results/`)
 
 | File | Contents |
