@@ -24,7 +24,7 @@ own later 10-K filings as the answer key.
 
 | Element | Choice |
 |---|---|
-| Sample | 41 large US non-financial companies (`tickers.txt`), as-of fiscal years 2019-2022 |
+| Sample | 40 large US non-financial companies (`tickers.txt`), as-of fiscal years 2019-2022 |
 | Inputs | Point-in-time: only figures filed on or before that year's 10-K date, from SEC XBRL data |
 | Outcomes | Revenue and gross, operating and net margin, as first reported in the following 10-Ks |
 | Methods compared | Naive, ratio model, ratio model + Gemini overrides at medium+ and at high confidence, each with the original and the fixed (no example value) proposal prompt |
@@ -89,7 +89,7 @@ python -m backtest.run --skip-llm --out backtest/results_baseline
 python -m backtest.mc_coverage backtest/results_baseline
 ```
 
-The first command backtests all 41 default companies for fiscal 2019-2022 and
+The first command backtests all 40 default companies for fiscal 2019-2022 and
 writes `backtest/results_baseline/forecasts.csv`, the file named by
 `MC_CALIBRATION_FILE` in `config.py` (commit it so the app can use it). The
 second checks the intervals honestly: for each company, intervals are built
