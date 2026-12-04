@@ -267,11 +267,13 @@ def run_analysis(ticker: str, progress_callback=None) -> dict:
         reason = f"Deterministic pipeline step {step}/{len(PIPELINE)}"
 
         logger.info(f"Step {step}: {action} - {reason}")
+        # Announce the step when it starts, without a model: which model
+        # answers is only known once the step's Gemini calls have run. The
+        # old code attached the *previous* call's model here, so every LLM
+        # tag was shifted by one step.
+        _gc.last_used_model = ""
         if progress_callback:
-            # For LLM-involved steps, append the model used after completion
-            LLM_STEPS = {"IDENTIFY_PEERS", "BUILD_PROJECTIONS", "GENERATE_REPORT"}
-            model_used = _gc.last_used_model if action in LLM_STEPS and _gc.last_used_model else None
-            progress_callback(step, action, reason, model_used)
+            progress_callback(step, action, reason, None)
 
         try:
             if action == "FETCH_FINANCIALS":
@@ -538,6 +540,11 @@ def run_analysis(ticker: str, progress_callback=None) -> dict:
                 logger.error(f"[orch-v4] Critical step {action} failed - aborting pipeline.")
                 data["error"] = f"Pipeline aborted: {action} failed - {str(e)[:200]}"
                 break
+
+        # Re-announce the step with the model that actually answered it, if
+        # the step called Gemini. The frontend replaces the step's entry.
+        if progress_callback and _gc.last_used_model:
+            progress_callback(step, action, reason, _gc.last_used_model)
 
     # Attach token usage summary for this full pipeline run
     data["token_usage"] = get_token_summary()

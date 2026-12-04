@@ -78,7 +78,13 @@ async def analyze(req: AnalysisRequest):
     steps = []
 
     def on_progress(step_num, action, reason, model_used=None):
-        steps.append({"step": step_num, "action": action, "reason": reason, "model": model_used})
+        entry = {"step": step_num, "action": action, "reason": reason, "model": model_used}
+        # A step is reported once when it starts and again, with its model,
+        # when an LLM step finishes: keep one entry per step.
+        if steps and steps[-1]["step"] == step_num:
+            steps[-1] = entry
+        else:
+            steps.append(entry)
 
     result = run_analysis(ticker, progress_callback=on_progress)
     _result_cache[ticker] = result

@@ -36,7 +36,15 @@ export default function App() {
           const data = JSON.parse(event.data)
 
           if (data.type === 'step') {
-            setSteps((prev) => [...prev, data])
+            // A step arrives when it starts and again (with its model) when an
+            // LLM step finishes: update the existing entry instead of adding one.
+            setSteps((prev) => {
+              const i = prev.findIndex((s) => s.step === data.step)
+              if (i === -1) return [...prev, data]
+              const next = prev.slice()
+              next[i] = data
+              return next
+            })
           } else if (data.type === 'error') {
             setError(data.message || 'Pipeline failed. Check backend logs.')
             setStatus('error')
